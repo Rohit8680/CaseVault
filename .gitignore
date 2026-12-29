@@ -1,0 +1,26 @@
+# Dependencies & build output
+node_modules/
+dist/
+build/
+target/
+*.class
+*.jar
+*.war
+*.log
+
+# Environment & secrets (NEVER commit real secrets)
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Private dev file storage (confidential PDFs)
+storage/local/*
+!storage/local/.gitkeep
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.iml

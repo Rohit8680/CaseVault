@@ -1,0 +1,130 @@
+# Local multi-service setup for CaseVault
+# Note: backend-node will be added in Milestone 2 once its Dockerfile is created.
+
+services:
+  java-doc-engine:
+    build:
+      context: ./java-doc-engine
+      dockerfile: Dockerfile
+    container_name: casevault-java-doc-engine
+    environment:
+      JAVA_DOC_ENGINE_PORT: "8081"
+      INTERNAL_SERVICE_TOKEN: "${INTERNAL_SERVICE_TOKEN:-dev-only-change-me-32-byte-secret-hex}"
+      JAVA_MAX_PDF_BYTES: "${JAVA_MAX_PDF_BYTES:-20971520}"
+      JAVA_MAX_PACK_BYTES: "${JAVA_MAX_PACK_BYTES:-62914560}"
+      JAVA_MAX_PDF_PAGES: "${JAVA_MAX_PDF_PAGES:-500}"
+      JAVA_MAX_PACK_ITEMS: "${JAVA_MAX_PACK_ITEMS:-25}"
+      JAVA_PROCESSING_TIMEOUT_MS: "${JAVA_PROCESSING_TIMEOUT_MS:-10000}"
+      JAVA_MERGE_TIMEOUT_MS: "${JAVA_MERGE_TIMEOUT_MS:-35000}"
+    ports:
+      # Bind only to localhost in local dev; in prod keep private network only
+      - "127.0.0.1:8081:8081"
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,noexec,nosuid
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/internal/v1/health | grep -q ok || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - casevault-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: casevault-redis
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+    networks:
+      - casevault-net
+
+  # MongoDB single-node Replica Set (required for multi-document transactions!)
+  mongo:
+    image: mongo:7
+    container_name: casevault-mongo
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - casevault-net
+
+  mongo-init:
+    image: mongo:7
+    depends_on:
+      mongo:
+        condition: service_healthy
+    command: >
+      mongosh --host mongo:27017 --eval "
+        try { rs.status(); }
+        catch (e) { rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'mongo:27017' }] }); }
+      "
+    restart: "no"
+    networks:
+      - casevault-net
+
+  backend-node:
+    build:
+      context: ./backend-node
+      dockerfile: Dockerfile
+    container_name: casevault-backend-node
+    depends_on:
+      mongo:
+        condition: service_healthy
+      mongo-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      java-doc-engine:
+        condition: service_healthy
+    environment:
+      NODE_ENV: "production"
+      PORT: "5000"
+      FRONTEND_ORIGIN: "${FRONTEND_ORIGIN:-http://localhost:5173}"
+      MONGO_URI: "mongodb://mongo:27017/casevault?replicaSet=rs0"
+      REDIS_MODE: "redis"
+      REDIS_URL: "redis://redis:6379"
+      JWT_ACCESS_SECRET: "${JWT_ACCESS_SECRET:-dev-only-jwt-access-secret-change-in-production-32chars}"
+      COOKIE_SECURE: "false"
+      JAVA_DOC_ENGINE_URL: "http://java-doc-engine:8081"
+      INTERNAL_SERVICE_TOKEN: "${INTERNAL_SERVICE_TOKEN:-dev-only-change-me-32-byte-secret-hex}"
+      STORAGE_PROVIDER: "local"
+      LOCAL_STORAGE_DIR: "/app/storage/local"
+      RAZORPAY_KEY_ID: "${RAZORPAY_KEY_ID:-}"
+      RAZORPAY_KEY_SECRET: "${RAZORPAY_KEY_SECRET:-}"
+      RAZORPAY_WEBHOOK_SECRET: "${RAZORPAY_WEBHOOK_SECRET:-dev-only-razorpay-webhook-secret-change-me}"
+      ENABLE_CRON_JOBS: "true"
+    ports:
+      - "127.0.0.1:5000:5000"
+    volumes:
+      - local-storage:/app/storage/local
+    restart: unless-stopped
+    networks:
+      - casevault-net
+
+volumes:
+  redis-data:
+  mongo-data:
+  local-storage:
+
+networks:
+  casevault-net:
+    driver: bridge
