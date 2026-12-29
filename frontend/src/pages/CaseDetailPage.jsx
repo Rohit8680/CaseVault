@@ -225,20 +225,38 @@ export default function CaseDetailPage() {
     }
   };
 
-  const initiatePaymentOrder = async (milestoneId) => {
+  const initiatePaymentOrder = async (milestoneId, milestoneTitle) => {
+    setError('');
     try {
       const { data } = await api.post(
         `/billing/milestones/${milestoneId}/order`,
         {},
         { headers: { 'Idempotency-Key': crypto.randomUUID() } },
       );
-      setNotice(
-        `Razorpay Order ${data.order.id} created (${formatInrFromPaise(data.order.amount)}). ` +
-          (data.order.mock
-            ? 'Mock mode active — milestone turns PAID only after verified webhook.'
-            : 'Open Razorpay Checkout with this order.'),
-      );
-      loadAll();
+      if (data.order.mock || !window.Razorpay) {
+        setNotice(
+          `Razorpay Order ${data.order.id} created (${formatInrFromPaise(data.order.amount)}). ` +
+            'Mock mode active — milestone turns PAID only after verified webhook.',
+        );
+        loadAll();
+        return;
+      }
+
+      const rzp = new window.Razorpay({
+        key: data.order.keyId,
+        amount: data.order.amount,
+        currency: data.order.currency,
+        name: user?.firm?.name || 'CaseVault',
+        description: `${caseDoc?.caseNumber || ''} — ${milestoneTitle || 'Fee Milestone'}`,
+        order_id: data.order.id,
+        prefill: { name: user?.name || '', email: user?.email || '' },
+        handler: () => {
+          // Never mark PAID from frontend callback — wait for signed Razorpay webhook to settle DB!
+          setNotice('Payment submitted to Razorpay! Verifying webhook & generating receipt...');
+          setTimeout(() => loadAll(), 2500);
+        },
+      });
+      rzp.open();
     } catch (err) {
       setError(getErrorMessage(err));
     }
@@ -661,7 +679,7 @@ export default function CaseDetailPage() {
                           <Receipt size={14} /> Receipt PDF
                         </button>
                       ) : m.status !== 'CANCELLED' ? (
-                        <button className="btn btn-primary btn-sm" onClick={() => initiatePaymentOrder(m._id)}>
+                        <button className="btn btn-primary btn-sm" onClick={() => initiatePaymentOrder(m._id, m.title)}>
                           Pay via Razorpay
                         </button>
                       ) : '-'}
